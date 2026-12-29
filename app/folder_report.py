@@ -23,7 +23,7 @@ def human_size(num_bytes: int) -> str:
             if unit == "B":
                 return f"{int(size)} B"
             # 其余单位保留一位小数
-            return f"{size:.2f} {unit}"
+            return f"{size:.1f} {unit}"
         # 再升一级单位
         size /= 1024
     # 理论上不会走到这里（循环内已兜底返回），作为静态检查的保底语句
