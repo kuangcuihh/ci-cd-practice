@@ -53,3 +53,6 @@ def test_scan_folder_not_a_directory(tmp_path: Path) -> None:
 def test_format_report() -> None:
     stats = {"files": 3, "dirs": 1, "bytes": 1536}
     assert format_report(stats) == "文件: 3 个 | 子目录: 1 个 | 总大小: 1.5 KB"
+
+def test_scan_folder_empty_dir(tmp_path: Path) -> None:
+    assert scan_folder(tmp_path) == {"files": 0, "dirs": 0, "bytes": 0}
