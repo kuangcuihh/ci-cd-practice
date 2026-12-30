@@ -1,0 +1,101 @@
+name: CD
+
+on:
+  push:
+    tags:
+      - "v*"
+
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5       
+
+      - name: Package source
+        run: |
+          mkdir -p dist
+          zip -r dist/folder-report.zip app README.md pyproject.toml requirements.txt
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: output
+          path: dist/folder-report.zip
+
+  release:
+    needs: build                            
+    if: startsWith(github.ref, 'refs/tags/v')  
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: output 
+          path: dist
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}     
+        run: gh release create "${GITHUB_REF_NAME}" dist/folder-report.zip --generate-notes
+
+  deploy:
+    needs: [build, release]                     # 等 build 和 release 都成功才部署
+    if: startsWith(github.ref, 'refs/tags/v')   # 只有 tag 触发才部署
+    runs-on: ubuntu-latest
+    environment: production                     # 部署环境（后续可加人工审批）
+    steps:
+      - name: Download artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: output                            # 与 build 的制品名一致
+          path: dist
+
+      - name: Configure SSH
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_HOST }}    # 服务器 IP
+          SSH_KEY: ${{ secrets.ALIYUN_SSH_KEY }}  # 私钥内容
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key   # 写入私钥文件
+          chmod 600 ~/.ssh/deploy_key                    # 私钥权限 600，否则 ssh 拒绝使用
+          ssh-keyscan -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null  # 预信任服务器主机指纹，避免交互确认
+
+      - name: Upload artifact to server
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_HOST }}
+          SSH_USER: ${{ secrets.ALIYUN_USER }}
+        run: |
+          scp -i ~/.ssh/deploy_key dist/folder-report.zip \
+            "$SSH_USER@$SSH_HOST:/tmp/folder-report-${{ github.ref_name }}.zip"
+
+      - name: Deploy with health check and rollback
+        env:
+          SSH_HOST: ${{ secrets.ALIYUN_HOST }}
+          SSH_USER: ${{ secrets.ALIYUN_USER }}
+          VERSION: ${{ github.ref_name }}
+        run: |
+          ssh -i ~/.ssh/deploy_key "$SSH_USER@$SSH_HOST" "VERSION=$VERSION bash -s" <<'EOF'
+          set -euo pipefail
+          BASE=/opt/ci-cd-practice                          # 服务器上的部署根目录
+          RELEASE="$BASE/releases/$VERSION"                  # 本次版本目录
+          PREV="$(readlink "$BASE/current" 2>/dev/null || true)"  # 记录切换前的版本，用于回滚
+
+          mkdir -p "$RELEASE"                                # 创建版本目录
+          unzip -o "/tmp/folder-report-$VERSION.zip" -d "$RELEASE" >/dev/null  # 解压到版本目录
+          ln -sfn "$RELEASE" "$BASE/current"                 # 把 current 软链指向新版本（原子切换）
+
+          if ! (cd "$BASE/current" && python3.11 -m app.folder_report app >/dev/null); then
+            echo "健康检查失败，回滚"
+            if [ -n "$PREV" ]; then
+              ln -sfn "$PREV" "$BASE/current"                # 软链切回上一版本
+            fi
+            exit 1
+          fi
+          echo "部署成功：$VERSION"
+          EOF
