@@ -4,13 +4,34 @@ pipeline {
     stages {
         stage('Checkout') {
             steps {
-                checkout scm
+                sh '''
+                    python3.11 -m venv .venv                                     
+                    . .venv/bin/activate                                                
+                    pip install -i https://mirrors.aliyun.com/pypi/simple/ -r requirements-dev.txt 
+                '''
+            }
+        }
+	stage('Lint') {
+            steps {
+                sh '''
+                    . .venv/bin/activate      
+                    ruff check .            
+                '''
             }
         }
 
-        stage('Hello') {
+        stage('Test') {
             steps {
-                sh 'echo "Hello Jenkins"'
+                sh '''
+                    . .venv/bin/activate                             
+                    mkdir -p reports                                
+                    pytest -q --junitxml=reports/junit.xml          
+                '''
+            }
+            post {
+                always {
+                    junit 'reports/junit.xml'                  
+                }
             }
         }
     }
